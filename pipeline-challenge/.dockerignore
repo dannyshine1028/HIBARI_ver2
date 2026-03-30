@@ -1,0 +1,7 @@
+docs/
+data/expected_output/
+*.md
+*.template
+.git
+__pycache__
+*.pyc

@@ -1,0 +1,103 @@
+name: "Submit: レコメンデーションチャレンジ"
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "recommendation-challenge/**"
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: recommendation-challenge
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build pipeline
+        id: build
+        run: |
+          echo "::group::Docker Build"
+          if docker compose build 2>&1; then
+            echo "build_status=success" >> $GITHUB_OUTPUT
+            echo "✅ ビルド成功"
+          else
+            echo "build_status=failed" >> $GITHUB_OUTPUT
+            echo "❌ ビルド失敗"
+          fi
+          echo "::endgroup::"
+
+      - name: Run pipeline (sample data)
+        if: steps.build.outputs.build_status == 'success'
+        id: run
+        timeout-minutes: 10
+        run: |
+          echo "::group::Pipeline Run"
+          mkdir -p output
+          if docker compose up --abort-on-container-exit 2>&1; then
+            echo "run_status=success" >> $GITHUB_OUTPUT
+            echo "✅ パイプライン実行成功"
+          else
+            echo "run_status=failed" >> $GITHUB_OUTPUT
+            echo "❌ パイプライン実行失敗"
+          fi
+          docker compose down 2>/dev/null || true
+          echo "::endgroup::"
+
+      - name: Validate output
+        if: steps.run.outputs.run_status == 'success'
+        run: |
+          echo "出力ファイルの確認:"
+          for f in output/*.json; do
+            if [ -f "$f" ]; then
+              size=$(wc -c < "$f" | tr -d ' ')
+              echo "  ✅ $(basename $f) (${size} bytes)"
+            fi
+          done
+          if [ -z "$(ls output/*.json 2>/dev/null)" ]; then
+            echo "  ❌ JSON出力ファイルが見つかりません"
+          fi
+
+      - name: Trigger grading
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.ADMIN_REPO_TOKEN }}
+          script: |
+            await github.rest.repos.createDispatchEvent({
+              owner: context.repo.owner,
+              repo: 'recommendation-challenge-admin',
+              event_type: 'grade-submission',
+              client_payload: {
+                repo: `${context.repo.owner}/${context.repo.repo}`,
+                sha: context.sha,
+                ref: context.ref,
+                challenge: 'recommendation-challenge',
+                build_status: '${{ steps.build.outputs.build_status || 'failed' }}',
+                run_status: '${{ steps.run.outputs.run_status || 'failed' }}'
+              }
+            })
+            console.log('✅ 採点がトリガーされました')
+
+      - name: Summary
+        if: always()
+        run: |
+          echo ""
+          echo "========================================"
+          echo "  レコメンデーションチャレンジ — 提出完了"
+          echo "========================================"
+          echo ""
+          echo "  ビルド:     ${{ steps.build.outputs.build_status || 'failed' }}"
+          echo "  実行:       ${{ steps.run.outputs.run_status || 'skipped' }}"
+          echo ""
+          echo "  採点は管理者側で実行されます。"
+          echo "  結果は別途通知されます。"
+          echo "========================================"
